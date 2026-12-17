@@ -3,6 +3,9 @@ name: Daily shorts
 on:
   schedule:
     - cron: "23 3 * * *"   # every day at 03:23 UTC; videos are ready by breakfast
+  push:
+    branches: [main]
+    paths: ["bot/**", ".github/workflows/**", "requirements.txt"]
   workflow_dispatch:
     inputs:
       per_format:

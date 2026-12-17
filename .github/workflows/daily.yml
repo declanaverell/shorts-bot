@@ -58,7 +58,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p /tmp/llama && cd /tmp/llama
-          gh release download -R ggml-org/llama.cpp -p '*bin-ubuntu-x64.*'
+          gh release view -R ggml-org/llama.cpp --json assets -q '.assets[].name' > names.txt
+          echo "Available builds:"; grep -i ubuntu names.txt || cat names.txt
+          ASSET="$(grep -i ubuntu names.txt | grep -i -E 'x64|x86_64|amd64' \
+            | grep -v -i -E 'vulkan|rocm|cuda|sycl|openvino|hip|kompute|musa|arm|aarch64|s390' \
+            | grep -E '\.(zip|tar\.gz|tgz)$' | head -1)"
+          echo "Using: $ASSET"
+          test -n "$ASSET"
+          gh release download -R ggml-org/llama.cpp -p "$ASSET"
           for f in *; do case "$f" in *.zip) unzip -q "$f";; *.tar.gz|*.tgz) tar xzf "$f";; esac; done
           SERVER="$(find /tmp/llama -name llama-server -type f | head -1)"
           test -n "$SERVER"

@@ -52,27 +52,31 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
 
-      - name: llama.cpp (runs the free script-writing model)
+      - name: Cache llama.cpp build
         if: matrix.format != 'loop'
-        env:
-          GH_TOKEN: ${{ github.token }}
+        id: llamacache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/llama-bin
+          key: llama-cpp-b6000-avx2-v1
+
+      - name: Build llama.cpp (runs the free script-writing model)
+        if: matrix.format != 'loop' && steps.llamacache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p /tmp/llama && cd /tmp/llama
-          gh release view -R ggml-org/llama.cpp --json assets -q '.assets[].name' > names.txt
-          echo "Available builds:"; grep -i ubuntu names.txt || cat names.txt
-          ASSET="$(grep -i ubuntu names.txt | grep -i -E 'x64|x86_64|amd64' \
-            | grep -v -i -E 'vulkan|rocm|cuda|sycl|openvino|hip|kompute|musa|arm|aarch64|s390' \
-            | grep -E '\.(zip|tar\.gz|tgz)$' | head -1)"
-          echo "Using: $ASSET"
-          test -n "$ASSET"
-          gh release download -R ggml-org/llama.cpp -p "$ASSET"
-          for f in *; do case "$f" in *.zip) unzip -q "$f";; *.tar.gz|*.tgz) tar xzf "$f";; esac; done
-          SERVER="$(find /tmp/llama -name llama-server -type f | head -1)"
-          test -n "$SERVER"
-          chmod +x "$SERVER"
-          BIN="$(dirname "$SERVER")"
-          echo "LLAMA_SERVER=$SERVER" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=$BIN:${LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          git clone --depth 1 --branch b6000 https://github.com/ggml-org/llama.cpp /tmp/llama-src \
+            || git clone --depth 1 https://github.com/ggml-org/llama.cpp /tmp/llama-src
+          cmake -S /tmp/llama-src -B /tmp/llama-build -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DGGML_NATIVE=OFF \
+            -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+          cmake --build /tmp/llama-build --target llama-server -j "$(nproc)"
+          mkdir -p /tmp/llama-bin
+          cp "$(find /tmp/llama-build -name llama-server -type f -perm -u+x | head -1)" /tmp/llama-bin/
+
+      - name: Use llama.cpp
+        if: matrix.format != 'loop'
+        run: |
+          /tmp/llama-bin/llama-server --version || true
+          echo "LLAMA_SERVER=/tmp/llama-bin/llama-server" >> "$GITHUB_ENV"
 
       - name: Make videos
         run: python -m bot.run --format ${{ matrix.format }} --count ${{ inputs.per_format || 3 }} --out out

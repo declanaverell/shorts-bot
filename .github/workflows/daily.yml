@@ -1,0 +1,132 @@
+name: Daily shorts
+
+on:
+  schedule:
+    - cron: "23 3 * * *"   # every day at 03:23 UTC; videos are ready by breakfast
+  workflow_dispatch:
+    inputs:
+      per_format:
+        description: "Videos per format (there are 4 formats, so 3 = 12 videos)"
+        default: "3"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-shorts
+  cancel-in-progress: false
+
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [facts, pov, whatif, loop]
+    env:
+      PYTHONUNBUFFERED: "1"
+      HF_HUB_DISABLE_PROGRESS_BARS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: System packages
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg espeak-ng
+
+      - name: Caption font (Anton, open licence)
+        run: >
+          curl -sSfL -o assets/fonts/Anton-Regular.ttf
+          https://raw.githubusercontent.com/google/fonts/main/ofl/anton/Anton-Regular.ttf
+          || echo "font download failed, using fallback font"
+
+      - name: Python packages
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+
+      - name: llama.cpp (runs the free script-writing model)
+        if: matrix.format != 'loop'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/llama && cd /tmp/llama
+          gh release download -R ggml-org/llama.cpp -p '*bin-ubuntu-x64.*'
+          for f in *; do case "$f" in *.zip) unzip -q "$f";; *.tar.gz|*.tgz) tar xzf "$f";; esac; done
+          SERVER="$(find /tmp/llama -name llama-server -type f | head -1)"
+          test -n "$SERVER"
+          chmod +x "$SERVER"
+          BIN="$(dirname "$SERVER")"
+          echo "LLAMA_SERVER=$SERVER" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$BIN:${LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+
+      - name: Make videos
+        run: python -m bot.run --format ${{ matrix.format }} --count ${{ inputs.per_format || 3 }} --out out
+
+      - name: Show script-writer log
+        if: failure()
+        run: tail -60 llama-server.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: videos-${{ matrix.format }}
+          path: out/
+          retention-days: 3
+          if-no-files-found: ignore
+
+  publish:
+    needs: make
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - run: pip install google-api-python-client google-auth requests
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: videos-*
+
+      - name: Build posting sheet
+        env:
+          YT_UPLOAD: ${{ secrets.YT_UPLOAD }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: python -m bot.release --src dist --out release
+
+      - name: Publish today's videos as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! ls release/*.mp4 >/dev/null 2>&1; then echo "No videos made today"; exit 1; fi
+          TAG="videos-$(date -u +%Y-%m-%d)-${{ github.run_number }}"
+          gh release create "$TAG" release/*.mp4 --title "Videos for $(date -u '+%a %d %b')" --notes-file release/posts.md
+
+      - name: Delete releases older than 7 days
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cutoff=$(date -u -d '7 days ago' +%s)
+          gh release list --limit 200 --json tagName,createdAt -q '.[] | "\(.tagName) \(.createdAt)"' |
+          while read -r tag created; do
+            if [ "$(date -u -d "$created" +%s)" -lt "$cutoff" ]; then gh release delete "$tag" --cleanup-tag -y; fi
+          done
+
+      - name: Remember today's topics (avoids repeats)
+        run: |
+          git config user.name "shorts-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add history.json
+          git commit -m "history: $(date -u +%F)" || exit 0
+          git push

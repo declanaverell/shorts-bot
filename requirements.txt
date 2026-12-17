@@ -1,0 +1,13 @@
+# torch (CPU build) is installed first by the workflow
+diffusers
+transformers
+accelerate
+kokoro
+soundfile
+opencv-python-headless
+pillow
+numpy
+requests
+huggingface_hub
+google-api-python-client
+google-auth
